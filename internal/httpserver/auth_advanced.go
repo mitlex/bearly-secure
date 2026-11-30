@@ -139,6 +139,7 @@ func (handler *authHandler) TOTPLogin(responseWriter http.ResponseWriter, reques
 			"failureReason": "totp code mismatch",
 			"returnTo":      challenge.ReturnTo,
 		})
+		handler.loginAuthAlertThreshold.Record(requestID(request.Context()), handler.sourceIP(request), user.ID)
 		if exhausted {
 			clearTOTPLoginChallengeCookie(responseWriter)
 			http.Redirect(responseWriter, request, verificationRestartLoginPath(challenge.ReturnTo), http.StatusFound)
@@ -305,11 +306,13 @@ func (handler *authHandler) RequestPasswordReset(responseWriter http.ResponseWri
 			"success":       false,
 			"failureReason": "email not found",
 		})
+		handler.pwResetAuthAlertThreshold.Record(requestID(request.Context()), handler.sourceIP(request), nil)
 		if err := handler.renderPasswordResetRequest(responseWriter, http.StatusOK, true, "", ""); err != nil {
 			handler.internalError(responseWriter, request, err)
 		}
 		return
 	}
+	handler.pwResetAuthAlertThreshold.Record(requestID(request.Context()), handler.sourceIP(request), user.ID)
 	resetToken, err := handler.passwordResets.Create(request.Context(), user.ID)
 	if err != nil {
 		handler.internalError(responseWriter, request, err)

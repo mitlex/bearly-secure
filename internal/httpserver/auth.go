@@ -1,10 +1,12 @@
 package httpserver
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"uuid"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/bootdotdev/learn-web-security/internal/botdetection"
 	"github.com/bootdotdev/learn-web-security/internal/httpx"
 	"github.com/bootdotdev/learn-web-security/internal/logging"
+	"github.com/bootdotdev/learn-web-security/internal/observability"
 	"github.com/bootdotdev/learn-web-security/internal/templates"
 )
 
@@ -31,24 +34,28 @@ type authPage struct {
 }
 
 type authHandler struct {
-	accounts         *accounts.Store
-	renderer         *templates.Renderer
-	logger           *logging.Logger
-	mfa              *mfa.Store
-	passwordResets   *passwordreset.Store
-	appOrigin        string
-	trustedProxyHops int
+	accounts                  *accounts.Store
+	renderer                  *templates.Renderer
+	logger                    *logging.Logger
+	mfa                       *mfa.Store
+	passwordResets            *passwordreset.Store
+	appOrigin                 string
+	trustedProxyHops          int
+	loginAuthAlertThreshold   *observability.AuthAlertThreshold
+	pwResetAuthAlertThreshold *observability.AuthAlertThreshold
 }
 
 func newAuthHandler(accountStore *accounts.Store, mfaStore *mfa.Store, passwordResetStore *passwordreset.Store, renderer *templates.Renderer, logger *logging.Logger, appOrigin string, trustedProxyHops int) *authHandler {
 	return &authHandler{
-		accounts:         accountStore,
-		renderer:         renderer,
-		logger:           logger,
-		mfa:              mfaStore,
-		passwordResets:   passwordResetStore,
-		appOrigin:        appOrigin,
-		trustedProxyHops: trustedProxyHops,
+		accounts:                  accountStore,
+		renderer:                  renderer,
+		logger:                    logger,
+		mfa:                       mfaStore,
+		passwordResets:            passwordResetStore,
+		appOrigin:                 appOrigin,
+		trustedProxyHops:          trustedProxyHops,
+		loginAuthAlertThreshold:   observability.NewAuthAlertThreshold("failed_logins", 3, (5 * time.Minute), logger),
+		pwResetAuthAlertThreshold: observability.NewAuthAlertThreshold("password_reset_requests", 3, (10 * time.Minute), logger),
 	}
 }
 
@@ -94,6 +101,7 @@ func (handler *authHandler) Login(responseWriter http.ResponseWriter, request *h
 			"failureReason": loginFailureReason(found),
 			"returnTo":      returnTo,
 		})
+		handler.loginAuthAlertThreshold.Record(requestID(request.Context()), handler.sourceIP(request), nullableUserID(user, found))
 		if err := handler.renderLogin(responseWriter, http.StatusUnauthorized, "Invalid email or password", returnTo); err != nil {
 			handler.internalError(responseWriter, request, err)
 		}
@@ -318,11 +326,10 @@ func (handler *authHandler) logAuthenticationEvent(r *http.Request, eventName st
 	// Type assert from any to uuid.UUID so we can format it as a string.
 	// If the assertion fails (ok, ignored with _, is false), we get the
 	// zero UUID (00000000-...) as an acceptable fallback.
-	requestId, _ := r.Context().Value(traceKey).(uuid.UUID)
+	requestId := requestID(r.Context())
 	requestIdStr := requestId.String()
 
-	sourceIp := clientIPKeyWithTrustedProxies(handler.trustedProxyHops)
-	sourceIpStr := sourceIp(r)
+	sourceIpStr := handler.sourceIP(r)
 
 	userId := fields["userId"]
 
@@ -363,4 +370,14 @@ func loginFailureReason(userFound bool) string {
 		return "password mismatch"
 	}
 	return "email not found"
+}
+
+func requestID(ctx context.Context) uuid.UUID {
+	requestId, _ := ctx.Value(traceKey).(uuid.UUID)
+	return requestId
+}
+
+func (handler *authHandler) sourceIP(r *http.Request) string {
+	sourceIp := clientIPKeyWithTrustedProxies(handler.trustedProxyHops)
+	return sourceIp(r)
 }
