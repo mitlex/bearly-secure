@@ -292,6 +292,25 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 	mainMux.HandleFunc("GET /health", func(responseWriter http.ResponseWriter, _ *http.Request) {
 		httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"ok": true, "app": "bearly-secure"})
 	})
+
+	// Expiry is computed once at startup, so it resets on every boot.
+	// Acceptable for this lesson; in production, pin a reviewed date in config
+	// so a restart can't silently extend it.
+	bugReportExpiry := time.Now().UTC().Add(180 * 24 * time.Hour).Format(time.RFC3339)
+	mainMux.HandleFunc("GET /.well-known/security.txt", func(responseWriter http.ResponseWriter, request *http.Request) {
+		responseWriter.Header().Set("Content-Type", "text/plain")
+		_, err := fmt.Fprintf(responseWriter, `Contact: mailto:security@bearlysecure.example
+Policy: https://bearlysecure.example/security-policy
+Expires: %s
+`, bugReportExpiry)
+		if err != nil {
+			_ = logger.Event("security_txt_write_failed", map[string]any{
+				"message":   err.Error(),
+				"requestId": requestID(request.Context()),
+			})
+		}
+	})
+
 	staticHandler := newStaticHandler(publicRoot)
 	mainMux.Handle("GET /reset.css", staticHandler)
 	mainMux.Handle("GET /styles.css", staticHandler)
